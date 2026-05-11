@@ -387,6 +387,50 @@ class TestPortBindingUpdateVirtualPortsEvent(base.BaseTestCase):
         self.assertTrue(self.event.match_fn(self.event.ROW_UPDATE,
                                             self.row, old))
 
+    def test_run_creates_fresh_admin_context(self):
+        driver = mock.MagicMock()
+        event = ovsdb_monitor.PortBindingUpdateVirtualPortsEvent(driver)
+        self.assertFalse(hasattr(event, 'admin_context'))
+
+        row = self.ovsdb_row(
+            attrs={'_table': self.pbtable,
+                   'chassis': [],
+                   'options': {},
+                   'logical_port': 'port-1'})
+        with mock.patch('neutron_lib.context.get_admin_context') as ctx_mock:
+            ctx_mock.return_value = mock.sentinel.fresh_ctx
+            event.run(event.ROW_DELETE, row, None)
+            ctx_mock.assert_called_once()
+            driver._ovn_client.update_virtual_port_parent_host.\
+                assert_called_once_with(
+                    mock.sentinel.fresh_ctx, 'port-1', chassis_id=None)
+
+    def test_run_creates_new_context_each_call(self):
+        driver = mock.MagicMock()
+        event = ovsdb_monitor.PortBindingUpdateVirtualPortsEvent(driver)
+
+        row = self.ovsdb_row(
+            attrs={'_table': self.pbtable,
+                   'chassis': [],
+                   'options': {},
+                   'logical_port': 'port-1'})
+        contexts = []
+        with mock.patch('neutron_lib.context.get_admin_context') as ctx_mock:
+            ctx_mock.side_effect = lambda: mock.MagicMock(
+                name=f'ctx-{len(contexts)}')
+            for _ in range(3):
+                ctx = ctx_mock()
+                contexts.append(ctx)
+                event.run(event.ROW_DELETE, row, None)
+
+        self.assertEqual(3, driver._ovn_client.
+                         update_virtual_port_parent_host.call_count)
+        call_contexts = [
+            c.args[0] for c in
+            driver._ovn_client.update_virtual_port_parent_host.call_args_list]
+        self.assertEqual(len(set(id(c) for c in call_contexts)),
+                         len(call_contexts))
+
 
 class TestOvnNbIdlNotifyHandler(test_mech_driver.OVNMechanismDriverTestCase):
 
