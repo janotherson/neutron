@@ -347,6 +347,26 @@ class TestOVNClient(TestOVNClientBase):
             self.nb_idl.db_remove.assert_not_called()
             self.nb_idl.db_set.assert_not_called()
 
+    def test_update_lsp_host_info_virtual_port(self):
+        ctx = mock.MagicMock()
+        db_port = mock.Mock(id='fake-port-id', device_owner='Octavia',
+                            port_bindings=[mock.Mock(host='')])
+        with mock.patch.object(
+                self.ovn_client,
+                '_wait_for_active_port_bindings_host') as mock_wait:
+            for up in (True, False):
+                self.nb_idl.reset_mock()
+                self.get_pb_bsah.reset_mock()
+                self.nb_idl.lookup.return_value = mock.Mock(
+                    type=constants.LSP_TYPE_VIRTUAL, up=[up])
+                self.ovn_client.update_lsp_host_info(ctx, db_port, up=up)
+                self.nb_idl.lookup.assert_called_once_with(
+                    'Logical_Switch_Port', 'fake-port-id', default=None)
+                self.get_pb_bsah.assert_not_called()
+                mock_wait.assert_not_called()
+                self.nb_idl.db_set.assert_not_called()
+                self.nb_idl.db_remove.assert_not_called()
+
     @mock.patch.object(ml2_db, 'get_port')
     def test__wait_for_active_port_bindings_host(self, mock_get_port):
         context = mock.MagicMock()

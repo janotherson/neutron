@@ -20,6 +20,7 @@ from unittest import mock
 from futurist import periodics
 from neutron_lib.api.definitions import dns as dns_apidef
 from neutron_lib.api.definitions import external_net
+from neutron_lib.api.definitions import portbindings
 from neutron_lib import constants as n_const
 from neutron_lib import context
 from neutron_lib.db import api as db_api
@@ -31,6 +32,7 @@ from neutron.common.ovn import utils
 from neutron.conf.plugins.ml2.drivers.ovn import ovn_conf
 from neutron.db.models import ovn as ovn_models
 from neutron.db import ovn_revision_numbers_db
+from neutron.objects import ports as ports_obj
 from neutron.plugins.ml2.drivers.ovn.mech_driver.ovsdb import maintenance
 from neutron.tests import base
 from neutron.tests.unit.extensions import test_address_group as test_ag
@@ -1136,3 +1138,102 @@ class TestDBInconsistenciesPeriodics(testlib_api.SqlTestCaseLight,
         # Assert there was no transactions because the record directly
         # created in ovn i.e not created by neutron
         self.fake_ovn_client._nb_idl.dns_set_options.assert_not_called()
+
+    def test_update_virtual_port_parent_hostname_with_host_id(self):
+        v_lsp1 = fakes.FakeOvsdbRow.create_one_ovsdb_row(attrs={
+            'name': 'vip-1',
+            'type': constants.LSP_TYPE_VIRTUAL,
+            'external_ids': {constants.OVN_HOST_ID_EXT_ID_KEY: 'host-1'}})
+        v_lsp2 = fakes.FakeOvsdbRow.create_one_ovsdb_row(attrs={
+            'name': 'vip-2',
+            'type': constants.LSP_TYPE_VIRTUAL,
+            'external_ids': {constants.OVN_HOST_ID_EXT_ID_KEY: 'host-2'}})
+        normal_lsp = fakes.FakeOvsdbRow.create_one_ovsdb_row(attrs={
+            'name': 'vm-1',
+            'type': '',
+            'external_ids': {constants.OVN_HOST_ID_EXT_ID_KEY: 'host-3'}})
+
+        nb_idl = self.fake_ovn_client._nb_idl
+        nb_idl.lsp_list.return_value.execute.return_value = [
+            v_lsp1, v_lsp2, normal_lsp]
+
+        with mock.patch('neutron_lib.context.get_admin_context',
+                        side_effect=lambda: mock.MagicMock()):
+            self.assertRaises(
+                periodics.NeverAgain,
+                self.periodic.update_virtual_port_parent_hostname)
+
+        update_mock = self.fake_ovn_client.update_virtual_port_parent_host
+        self.assertEqual(2, update_mock.call_count)
+        calls = update_mock.call_args_list
+        self.assertEqual(2, len({id(c.args[0]) for c in calls}))
+        self.assertEqual(
+            [('vip-1', 'host-1'), ('vip-2', 'host-2')],
+            [(c.args[1], c.kwargs['hostname']) for c in calls])
+        self.assertEqual([
+            mock.call('Logical_Switch_Port', v_lsp1.uuid, 'external_ids',
+                      constants.OVN_HOST_ID_EXT_ID_KEY, if_exists=True),
+            mock.call('Logical_Switch_Port', v_lsp2.uuid, 'external_ids',
+                      constants.OVN_HOST_ID_EXT_ID_KEY, if_exists=True)],
+            nb_idl.db_remove.call_args_list)
+
+    def test_update_virtual_port_parent_hostname_empty_host_id(self):
+        v_lsp = fakes.FakeOvsdbRow.create_one_ovsdb_row(attrs={
+            'name': 'vip-empty',
+            'type': constants.LSP_TYPE_VIRTUAL,
+            'external_ids': {constants.OVN_HOST_ID_EXT_ID_KEY: ''}})
+        nb_idl = self.fake_ovn_client._nb_idl
+        nb_idl.lsp_list.return_value.execute.return_value = [v_lsp]
+
+        pb = mock.Mock(host='', vif_type=portbindings.VIF_TYPE_UNBOUND)
+        with mock.patch.object(
+                ports_obj.PortBinding, 'get_objects', return_value=[pb]):
+            self.assertRaises(
+                periodics.NeverAgain,
+                self.periodic.update_virtual_port_parent_hostname)
+
+        self.fake_ovn_client.update_virtual_port_parent_host.\
+            assert_not_called()
+        nb_idl.db_remove.assert_called_once_with(
+            'Logical_Switch_Port', v_lsp.uuid, 'external_ids',
+            constants.OVN_HOST_ID_EXT_ID_KEY, if_exists=True)
+
+    def test_update_virtual_port_parent_hostname_stale_db_binding(self):
+        v_lsp = fakes.FakeOvsdbRow.create_one_ovsdb_row(attrs={
+            'name': 'vip-stale',
+            'type': constants.LSP_TYPE_VIRTUAL,
+            'external_ids': {}})
+        nb_idl = self.fake_ovn_client._nb_idl
+        nb_idl.lsp_list.return_value.execute.return_value = [v_lsp]
+
+        pb = mock.Mock(host='compute-0', vif_type=portbindings.VIF_TYPE_OVS)
+        with mock.patch.object(
+                ports_obj.PortBinding, 'get_objects', return_value=[pb]):
+            self.assertRaises(
+                periodics.NeverAgain,
+                self.periodic.update_virtual_port_parent_hostname)
+
+        self.fake_ovn_client.update_virtual_port_parent_host.\
+            assert_called_once_with(mock.ANY, 'vip-stale',
+                                    hostname='compute-0')
+        nb_idl.db_remove.assert_not_called()
+
+    def test_update_virtual_port_parent_hostname_already_migrated(self):
+        v_lsp = fakes.FakeOvsdbRow.create_one_ovsdb_row(attrs={
+            'name': 'vip-ok',
+            'type': constants.LSP_TYPE_VIRTUAL,
+            'external_ids': {
+                constants.OVN_PARENT_HOSTNAME_EXT_ID_KEY: 'compute-0'}})
+        nb_idl = self.fake_ovn_client._nb_idl
+        nb_idl.lsp_list.return_value.execute.return_value = [v_lsp]
+
+        pb = mock.Mock(host='', vif_type=portbindings.VIF_TYPE_UNBOUND)
+        with mock.patch.object(
+                ports_obj.PortBinding, 'get_objects', return_value=[pb]):
+            self.assertRaises(
+                periodics.NeverAgain,
+                self.periodic.update_virtual_port_parent_hostname)
+
+        self.fake_ovn_client.update_virtual_port_parent_host.\
+            assert_not_called()
+        nb_idl.db_remove.assert_not_called()
