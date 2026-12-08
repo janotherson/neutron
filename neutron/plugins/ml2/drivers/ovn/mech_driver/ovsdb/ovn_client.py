@@ -327,6 +327,13 @@ class OVNClient(object):
         if not lsp:
             return
 
+        if lsp.type == ovn_const.LSP_TYPE_VIRTUAL:
+            # NOTE: virtual ports are never directly bound to a host; their
+            # active parent hostname is tracked via
+            # ``OVN_PARENT_HOSTNAME_EXT_ID_KEY`` by
+            # ``PortBindingUpdateVirtualPortsEvent``.
+            return
+
         # 'up' is optional in the OVN schema (list of 0 or 1 booleans).
         port_up = next(iter(lsp.up), False)
         if up:

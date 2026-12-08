@@ -453,8 +453,8 @@ class TestNBDbMonitor(testlib_api.MySQLTestCaseMixin,
             ovn_const.OVN_PARENT_HOSTNAME_EXT_ID_KEY)
 
         # Check that both neutron and ovn are the same as given hostname
-        return port[portbindings.VIF_DETAILS][
-            'parent_hostname'] == hostname == ovn_pb_hostname
+        return port[portbindings.VIF_DETAILS].get(
+            'parent_hostname') == hostname == ovn_pb_hostname
 
     def _check_port_and_port_binding_revision_number(self, port_id):
 
@@ -521,7 +521,7 @@ class TestNBDbMonitor(testlib_api.MySQLTestCaseMixin,
         self._check_port_and_port_binding_revision_number(vip['id'])
 
         # 5) Bind the ports to a host, so a chassis is bound, which is
-        # required for the update_virtual_port_host method. Without this
+        # required for the update_virtual_port_parent_host method. Without this
         # chassis set, it will not set a hostname in the DB's
         self._test_port_binding_and_status(ports[0]['id'], 'bind', 'ACTIVE')
         self.chassis = second_chassis
